@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "PongWalls.js" as Walls
 
 // Shared Pong simulation for the dual-screen lock screensaver.
 //
@@ -10,7 +11,9 @@ import Quickshell.Io
 // layout file (~/.config/duascreen/layout.json): gap, left-to-right order,
 // panel sizes and each panel's height above a shared baseline. Without that
 // file it falls back to the screens' reported sizes, x order, a 152.4 mm gap
-// and level bottoms. The court is the vertical band both panels share.
+// and level bottoms. Each panel is court over its full height; across the
+// gap the walls ramp from one panel's edges to the other's (PongWalls.js).
+// y runs down from the top of the higher panel.
 Item {
   id: sim
   visible: false
@@ -131,17 +134,14 @@ Item {
   readonly property real pxL: wL > 0 && leftScreen ? leftScreen.width / wL : 4
   readonly property real pxR: wR > 0 && rightScreen ? rightScreen.width / wR : 4
 
-  // Court = vertical overlap in baseline coordinates (y up from the baseline).
-  readonly property real courtBottom: Math.max(oL, oR)
-  readonly property real courtTop: Math.min(oL + hL, oR + hR)
-  readonly property real fieldH: Math.max(0, courtTop - courtBottom)
-  // Distance from each panel's top edge down to the court's top edge.
-  readonly property real courtInsetL: (oL + hL) - courtTop
-  readonly property real courtInsetR: (oR + hR) - courtTop
+  // Court walls: full panel heights, ramps across the gap (see PongWalls.js).
+  readonly property var court: Walls.build(wL, hL, oL, wR, hR, oR, gapMm)
   readonly property real rightOffset: wL + gapMm
-  readonly property real fieldW: wL + gapMm + wR
-  // Two screens and enough shared height to play on.
-  readonly property bool available: !!leftScreen && !!rightScreen && fieldH >= 30
+  readonly property real fieldW: court.width
+  // Full court height (top of the higher panel to bottom of the lower one).
+  readonly property real fieldH: court.height
+  // Two screens and a passage between them the ball fits through.
+  readonly property bool available: !!leftScreen && !!rightScreen && court.opening >= 30
 
   // ---- game constants (mm, mm/s) -----------------------------------------------
   readonly property real ballR: 4
@@ -168,6 +168,10 @@ Item {
   property real aimL: 0
   property real aimR: 0
   property var trail: []
+  // Paddle targets, recomputed after each bounce (not every frame).
+  property real predL: 0
+  property real predR: 0
+  property bool predDirty: true
 
   readonly property real padXL: padInset
   readonly property real padXR: fieldW - padInset
@@ -183,46 +187,49 @@ Item {
     aimR = one()
   }
 
+  function midL() { return (court.topL + court.botL) / 2 }
+  function midR() { return (court.topR + court.botR) / 2 }
+
   // Serve toward `dir` (+1 right, -1 left) from the middle of the far panel.
   function serve(dir) {
     speed = baseSpeed
-    bx = dir > 0 ? wL * 0.5 : rightOffset + wR * 0.5
-    by = fieldH * (0.3 + Math.random() * 0.4)
+    var left = dir > 0
+    bx = left ? wL * 0.5 : rightOffset + wR * 0.5
+    var t = left ? court.topL : court.topR
+    var h = (left ? court.botL : court.botR) - t
+    by = t + h * (0.3 + Math.random() * 0.4)
     var a = (Math.random() * 0.7 - 0.35)
     vx = dir * speed * Math.cos(a)
     vy = speed * Math.sin(a)
     serveWait = serveDelay
     lastHit = 0
     trail = []
+    predDirty = true
     rollAim()
   }
 
   function reset() {
     scoreL = 0
     scoreR = 0
-    padL = fieldH / 2
-    padR = fieldH / 2
+    padL = midL()
+    padR = midR()
     serve(Math.random() < 0.5 ? 1 : -1)
   }
 
-  // Ball height when it reaches x, folding in the wall bounces.
-  function predictY(x) {
-    if (vx === 0) return by
-    var t = (x - bx) / vx
-    if (t < 0) return fieldH / 2
-    var lo = ballR, span = fieldH - 2 * ballR
-    var y = by + vy * t - lo
-    var period = 2 * span
-    y = ((y % period) + period) % period
-    if (y > span) y = period - y
-    return y + lo
+  function updatePrediction() {
+    var b = { x: bx, y: by, vx: vx, vy: vy }
+    var l = Walls.predictY(court, b, ballR, padXL, 4)
+    var r = Walls.predictY(court, b, ballR, padXR, 4)
+    predL = l === null ? midL() : l
+    predR = r === null ? midR() : r
+    predDirty = false
   }
 
-  function movePaddle(p, target, dt) {
+  function movePaddle(p, target, dt, top, bottom) {
     var step = padMaxSpeed * dt
     var d = target - p
     p += Math.max(-step, Math.min(step, d))
-    return Math.max(padH / 2, Math.min(fieldH - padH / 2, p))
+    return Math.max(top + padH / 2, Math.min(bottom - padH / 2, p))
   }
 
   function bounceOff(paddleY, dir) {
@@ -231,48 +238,58 @@ Item {
     speed = Math.min(maxSpeed, speed * 1.05)
     vx = dir * speed * Math.cos(a)
     vy = speed * Math.sin(a)
+    predDirty = true
     rollAim()
   }
 
   function step(dt) {
-    if (!available || fieldH <= 0) return
+    if (!available) return
+    if (predDirty) updatePrediction()
 
     // Paddles: the one the ball is heading to tracks its arrival point,
-    // the other drifts back toward the middle.
-    var tL = vx < 0 && serveWait <= 0 ? predictY(padXL) + aimL : fieldH / 2
-    var tR = vx > 0 && serveWait <= 0 ? predictY(padXR) + aimR : fieldH / 2
-    padL = movePaddle(padL, tL, dt * (vx < 0 ? 1 : 0.4))
-    padR = movePaddle(padR, tR, dt * (vx > 0 ? 1 : 0.4))
+    // the other drifts back toward the middle of its panel.
+    var tL = vx < 0 && serveWait <= 0 ? predL + aimL : midL()
+    var tR = vx > 0 && serveWait <= 0 ? predR + aimR : midR()
+    padL = movePaddle(padL, tL, dt * (vx < 0 ? 1 : 0.4), court.topL, court.botL)
+    padR = movePaddle(padR, tR, dt * (vx > 0 ? 1 : 0.4), court.topR, court.botR)
 
     if (serveWait > 0) {
       serveWait -= dt
       return
     }
 
-    bx += vx * dt
-    by += vy * dt
-
-    if (by < ballR) { by = 2 * ballR - by; vy = -vy }
-    if (by > fieldH - ballR) { by = 2 * (fieldH - ballR) - by; vy = -vy }
-
-    // Left paddle
-    if (vx < 0 && bx - ballR <= padXL + padW / 2 && bx - ballR >= padXL - padW - 8
-        && Math.abs(by - padL) <= padH / 2 + ballR) {
-      bx = padXL + padW / 2 + ballR
-      bounceOff(padL, 1)
-      lastHit = -1
+    // Move in small sub-steps against the walls and ramps; paddles are
+    // checked after every sub-step so a fast ball cannot pass through them.
+    var b = { x: bx, y: by, vx: vx, vy: vy }
+    var paddled = false
+    if (Walls.advance(court, b, ballR, dt, function(q) {
+      if (q.vx < 0 && q.x - ballR <= padXL + padW / 2 && q.x - ballR >= padXL - padW - 8
+          && Math.abs(q.y - padL) <= padH / 2 + ballR) {
+        bx = padXL + padW / 2 + ballR; by = q.y
+        bounceOff(padL, 1)
+        lastHit = -1
+        paddled = true
+        return true
+      }
+      if (q.vx > 0 && q.x + ballR >= padXR - padW / 2 && q.x + ballR <= padXR + padW + 8
+          && Math.abs(q.y - padR) <= padH / 2 + ballR) {
+        bx = padXR - padW / 2 - ballR; by = q.y
+        bounceOff(padR, -1)
+        lastHit = 1
+        paddled = true
+        return true
+      }
+      return false
+    })) predDirty = true
+    if (!paddled) {
+      bx = b.x; by = b.y; vx = b.vx; vy = b.vy
     }
-    // Right paddle
-    if (vx > 0 && bx + ballR >= padXR - padW / 2 && bx + ballR <= padXR + padW + 8
-        && Math.abs(by - padR) <= padH / 2 + ballR) {
-      bx = padXR - padW / 2 - ballR
-      bounceOff(padR, -1)
-      lastHit = 1
-    }
 
-    // Points: serve toward whoever conceded.
+    // Points: serve toward whoever conceded. A ball that somehow left the
+    // court vertically is served again.
     if (bx < -30) { scoreR += 1; serve(-1); return }
     if (bx > fieldW + 30) { scoreL += 1; serve(1); return }
+    if (by < -50 || by > court.height + 50) { serve(vx > 0 ? 1 : -1); return }
 
     var t = trail.slice(0, 5)
     t.unshift({ x: bx, y: by })
@@ -287,6 +304,7 @@ Item {
     if (active && available) reset()
   }
   onLayoutChanged: if (active && available) reset()
+  onCourtChanged: predDirty = true
   onAvailableChanged: if (active && available) reset()
 
   FrameAnimation {

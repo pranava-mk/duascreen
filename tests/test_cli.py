@@ -40,7 +40,7 @@ class Basic(CliBase):
     def test_version(self):
         code, out, _ = self.run_cli("--version")
         self.assertEqual(code, 0)
-        self.assertIn("0.1.0", out)
+        self.assertIn("0.2.0", out)
 
     def test_path(self):
         code, out, _ = self.run_cli("path")

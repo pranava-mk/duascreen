@@ -80,7 +80,8 @@ def cmd_show(args):
             " (rotated)" if n in rotated else "", d.offset_y_mm, d.description))
     print("screensaver: %s, speed %.2fx" % (lay.design, lay.speed))
     if len(lay.order) == 2:
-        print("court:    %.1f x %.1f mm" % (g.court_w, max(g.court_h, 0.0)))
+        print("court:    %.1f mm wide; each panel plays over its full height, ramps across the gap" % g.court_w)
+        print("opening:  %.1f mm (narrowest point of the ramps across the gap)" % g.opening)
     print("gap crossing: %.2f s at base speed %g mm/s x %.2f" % (g.crossing_s, L.BASE_SPEED_MM_S, lay.speed))
     print("playable: %s" % ("yes" if g.playable else "NO (%s); screensaver falls back to single-screen" % g.reason))
     return EXIT_OK

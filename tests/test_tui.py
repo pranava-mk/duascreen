@@ -27,7 +27,7 @@ class Render(unittest.TestCase):
             self.assertEqual(len(lines), h)
             self.assertTrue(all(len(l) <= w for l in lines), (w, h))
             text = "\n".join(lines)
-            for s in ("duascreen", "eDP-1", "DP-1", "152.4 mm · 6.0 in · 0.66 s", "PLAYABLE"):
+            for s in ("duascreen", "eDP-1", "DP-1", "15.2 cm · 0.66 s", "16:9", "PLAYABLE"):
                 self.assertIn(s, text, (w, h, s))
 
     def test_too_small(self):
@@ -75,9 +75,16 @@ class Render(unittest.TestCase):
 
     def test_units_toggle(self):
         m = make_model()
+        self.assertEqual(m.unit, "cm")
+        self.assertIn("Gap 15.2 cm", "\n".join(tui.render(m, 100, 30)))
         keys(m, "i")
-        self.assertIn("in", "\n".join(tui.render(m, 100, 30)))
+        self.assertEqual(m.unit, "mm")
+        self.assertIn("Gap 152.4 mm", "\n".join(tui.render(m, 100, 30)))
+        keys(m, "i")
         self.assertEqual(m.unit, "in")
+        self.assertIn("Gap 6.00 in", "\n".join(tui.render(m, 100, 30)))
+        keys(m, "i")
+        self.assertEqual(m.unit, "cm")
 
     def test_help(self):
         m = make_model()
@@ -195,8 +202,180 @@ class Keys(unittest.TestCase):
         tui.render(m, 80, 24)
 
 
-if __name__ == "__main__":
-    unittest.main()
+class Aspect(unittest.TestCase):
+    def test_labels(self):
+        cases = {(1920, 1080): "16:9", (2560, 1440): "16:9", (1920, 1200): "16:10",
+                 (3440, 1440): "21:9", (2560, 1080): "21:9", (5120, 1440): "32:9",
+                 (1024, 768): "4:3", (1280, 1024): "5:4", (3000, 2000): "3:2",
+                 (1080, 1920): "9:16", (340, 190): "16:9", (1000, 300): "3.33:1"}
+        for (w, h), want in cases.items():
+            self.assertEqual(tui.aspect_label(w, h), want, (w, h))
+        self.assertEqual(tui.aspect_label(0, 10), "?")
+
+    def test_model_prefers_pixels_and_handles_rotation(self):
+        rot = dict(F.DP, transform=1)
+        m = make_model(mons=[F.EDP, rot])
+        self.assertEqual(m.aspect("eDP-1"), "16:9")
+        self.assertEqual(m.aspect("DP-1"), "9:16")
+        m = make_model(mons=F.ZERO_MM)
+        self.assertEqual(m.aspect("HDMI-A-1"), "16:9")
+
+    def test_shown_inside_panels(self):
+        text = "\n".join(tui.render(make_model(), 100, 30))
+        self.assertIn("16:9", text)
+        self.assertIn("60 x 34 cm", text)
+
+
+def rendered(m, w=100, h=30):
+    tui.render(m, w, h)
+    return m
+
+
+def panel_center(m, name):
+    for n, top, bot, left, right in m.hits["panels"]:
+        if n == name:
+            return (left + right) // 2, (top + bot) // 2
+    raise AssertionError(name)
+
+
+class Mouse(unittest.TestCase):
+    def test_click_selects(self):
+        m = rendered(make_model())
+        x, y = panel_center(m, "DP-1")
+        tui.handle_mouse(m, x, y, "press")
+        tui.handle_mouse(m, x, y, "release")
+        self.assertEqual(m.sel_name, "DP-1")
+        self.assertIsNone(m.drag)
+        self.assertFalse(m.dirty)  # a plain click changes nothing
+
+    def test_drag_right_panel_sets_gap_and_height(self):
+        m = rendered(make_model())
+        sx, sy = m.hits["frame"][0], m.hits["frame"][1]
+        x, y = panel_center(m, "DP-1")
+        tui.handle_mouse(m, x, y, "press")
+        tui.handle_mouse(m, x + 3, y - 2, "move")
+        tui.render(m, 100, 30)  # re-render mid-drag must not break the drag
+        tui.handle_mouse(m, x + 5, y - 3, "move")
+        tui.handle_mouse(m, x + 5, y - 3, "release")
+        self.assertAlmostEqual(m.layout.gap_mm, round(152.4 + 5 * sx, 1))
+        self.assertAlmostEqual(m.layout.displays["DP-1"].offset_y_mm, round(3 * sy, 1))
+        self.assertEqual(m.layout.order, ["eDP-1", "DP-1"])
+        self.assertTrue(m.dirty)
+
+    def test_drag_left_panel_left_widens_gap(self):
+        m = rendered(make_model())
+        sx = m.hits["frame"][0]
+        x, y = panel_center(m, "eDP-1")
+        tui.handle_mouse(m, x, y, "press")
+        tui.handle_mouse(m, x - 4, y, "move")
+        self.assertAlmostEqual(m.layout.gap_mm, round(152.4 + 4 * sx, 1))
+        self.assertEqual(m.layout.displays["eDP-1"].offset_y_mm, 0)
+
+    def test_drag_gap_clamps_at_zero(self):
+        m = rendered(make_model())
+        x, y = panel_center(m, "DP-1")
+        tui.handle_mouse(m, x, y, "press")
+        tui.handle_mouse(m, x - 15, y, "move")  # into the left panel, not past its centre
+        self.assertEqual(m.layout.gap_mm, 0)
+        self.assertEqual(m.layout.order, ["eDP-1", "DP-1"])
+
+    def test_drag_past_other_swaps(self):
+        m = rendered(make_model())
+        x, y = panel_center(m, "DP-1")
+        tui.handle_mouse(m, x, y, "press")
+        tui.handle_mouse(m, 0, y, "move")
+        self.assertEqual(m.layout.order, ["DP-1", "eDP-1"])
+        self.assertEqual(m.sel_name, "DP-1")
+        tui.handle_mouse(m, x, y, "move")  # back again
+        self.assertEqual(m.layout.order, ["eDP-1", "DP-1"])
+        self.assertAlmostEqual(m.layout.gap_mm, 152.4)
+
+    def test_vertical_snaps_to_bottoms(self):
+        m = rendered(make_model())
+        m.layout.displays["DP-1"].offset_y_mm = 3
+        tui.render(m, 100, 30)
+        x, y = panel_center(m, "DP-1")
+        tui.handle_mouse(m, x, y, "press")
+        tui.handle_mouse(m, x, y, "move")
+        self.assertEqual(m.layout.displays["DP-1"].offset_y_mm, 0)
+
+    def test_esc_cancels_drag(self):
+        m = rendered(make_model())
+        x, y = panel_center(m, "DP-1")
+        tui.handle_mouse(m, x, y, "press")
+        tui.handle_mouse(m, 0, y - 3, "move")
+        tui.handle_key(m, 27)
+        self.assertEqual(m.layout.order, ["eDP-1", "DP-1"])
+        self.assertEqual(m.layout.gap_mm, 152.4)
+        self.assertEqual(m.layout.displays["DP-1"].offset_y_mm, 0)
+        self.assertFalse(m.dirty)
+        self.assertEqual(m.mode, "normal")  # Esc cancelled the drag, did not quit
+
+    def test_move_without_press_ignored(self):
+        m = rendered(make_model())
+        tui.handle_mouse(m, 50, 10, "move")
+        tui.handle_mouse(m, 1, 1, "press")  # empty area
+        tui.handle_mouse(m, 50, 10, "move")
+        self.assertFalse(m.dirty)
+
+    def test_wheel(self):
+        m = rendered(make_model())
+        x, y = panel_center(m, "DP-1")
+        tui.handle_mouse(m, x, y, "wheel_up")
+        tui.handle_mouse(m, x, y, "wheel_up")
+        self.assertEqual(m.layout.displays["DP-1"].offset_y_mm, 2)
+        gx0, gx1, gt, gb = m.hits["gap"]
+        tui.handle_mouse(m, (gx0 + gx1) // 2, gb, "wheel_down")
+        self.assertAlmostEqual(m.layout.gap_mm, 151.4)
+
+    def test_buttons(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "layout.json")
+            m = rendered(make_model(p))
+            btn = {k: (c0, row) for row, c0, c1, k in m.hits["buttons"]}
+            self.assertEqual(set(btn), {k for _, k in tui.BUTTONS})
+            tui.handle_mouse(m, *btn["x"], "press")
+            self.assertEqual(m.layout.order, ["DP-1", "eDP-1"])
+            tui.handle_mouse(m, *btn["s"], "press")
+            self.assertTrue(os.path.exists(p))
+            tui.handle_mouse(m, *btn["i"], "press")
+            self.assertEqual(m.unit, "mm")
+            tui.handle_mouse(m, *btn["?"], "press")
+            self.assertEqual(m.mode, "help")
+            tui.render(m, 100, 30)
+            tui.handle_mouse(m, 5, 5, "press")  # any click closes help
+            self.assertEqual(m.mode, "normal")
+            tui.render(m, 100, 30)
+            self.assertEqual(tui.handle_mouse(m, *btn["q"], "press"), "quit")
+
+    def test_confirm_buttons(self):
+        m = rendered(make_model())
+        tui.handle_mouse(m, *panel_center(m, "DP-1"), "wheel_up")
+        tui.handle_key(m, ord("q"))
+        tui.render(m, 100, 30)
+        btn = {k: (c0, row) for row, c0, c1, k in m.hits["buttons"] if k in "ync"}
+        tui.handle_mouse(m, *btn["c"], "press")
+        self.assertEqual(m.mode, "normal")
+        tui.handle_key(m, ord("q"))
+        tui.render(m, 100, 30)
+        btn = {k: (c0, row) for row, c0, c1, k in m.hits["buttons"] if k in "ync"}
+        self.assertEqual(tui.handle_mouse(m, *btn["n"], "press"), "quit")
+
+    def test_single_monitor_drag_vertical_only(self):
+        m = rendered(make_model(mons=F.SINGLE))
+        x, y = panel_center(m, "eDP-1")
+        tui.handle_mouse(m, x, y, "press")
+        tui.handle_mouse(m, x + 10, y - 2, "move")
+        self.assertGreater(m.layout.displays["eDP-1"].offset_y_mm, 0)
+        self.assertEqual(m.layout.gap_mm, 152.4)
+
+    def test_mouse_kind(self):
+        self.assertEqual(tui.mouse_kind(curses.BUTTON1_PRESSED), ("press",))
+        self.assertEqual(tui.mouse_kind(curses.BUTTON1_RELEASED), ("release",))
+        self.assertEqual(tui.mouse_kind(curses.BUTTON1_CLICKED), ("press", "release"))
+        self.assertEqual(tui.mouse_kind(curses.REPORT_MOUSE_POSITION), ("move",))
+        self.assertEqual(tui.mouse_kind(curses.BUTTON4_PRESSED), ("wheel_up",))
+        self.assertEqual(tui.mouse_kind(0), ())
 
 
 class Readme(unittest.TestCase):
@@ -204,3 +383,7 @@ class Readme(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(root, "README.md"), encoding="utf-8") as f:
             self.assertIn(tui.HINTS, f.read())
+
+
+if __name__ == "__main__":
+    unittest.main()

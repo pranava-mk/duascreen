@@ -13,26 +13,28 @@ def dual():
 
 
 class Geometry(unittest.TestCase):
-    def test_level_overlap(self):
+    def test_level(self):
         g = dual().geometry()
-        self.assertEqual((g.court_bottom, g.court_top, g.court_h), (0, 190, 190))
+        self.assertEqual((g.field_bottom, g.field_top), (0, 340))  # full height of the taller panel
         self.assertAlmostEqual(g.court_w, 340 + 152.4 + 600)
+        self.assertEqual(g.opening, 190)
         self.assertTrue(g.playable)
 
-    def test_offset_overlap(self):
+    def test_offsets(self):
         lay = dual()
         lay.displays["DP-1"].offset_y_mm = -100
         lay.displays["eDP-1"].offset_y_mm = 20
         g = lay.geometry()
-        self.assertEqual(g.court_bottom, 20)
-        self.assertEqual(g.court_top, 210)
-        self.assertEqual(g.court_h, 190)
+        self.assertEqual((g.field_bottom, g.field_top), (-100, 240))
+        self.assertEqual(g.ramp_top, ((340, 210), (492.4, 240)))
+        self.assertEqual(g.ramp_bottom, ((340, 20), (492.4, -100)))
 
     def test_not_playable(self):
         lay = dual()
-        lay.displays["DP-1"].offset_y_mm = 170  # overlap 20 mm
+        lay.gap_mm = 0
+        lay.displays["DP-1"].offset_y_mm = 170  # no gap, 20 mm of shared height
         g = lay.geometry()
-        self.assertEqual(g.court_h, 20)
+        self.assertEqual(g.opening, 20)
         self.assertFalse(g.playable)
         self.assertIn("30", g.reason)
         lay.displays["DP-1"].offset_y_mm = 1000  # no overlap at all
@@ -40,8 +42,15 @@ class Geometry(unittest.TestCase):
 
     def test_threshold_exact(self):
         lay = dual()
+        lay.gap_mm = 0
         lay.displays["DP-1"].offset_y_mm = 160
         self.assertTrue(lay.geometry().playable)
+
+    def test_steep_ramp(self):
+        lay = dual()
+        lay.gap_mm = 10
+        lay.displays["DP-1"].offset_y_mm = 1500  # right panel far above: the ramp is nearly a wall
+        self.assertFalse(lay.geometry().playable)
 
     def test_crossing_time(self):
         lay = dual()

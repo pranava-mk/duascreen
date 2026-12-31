@@ -5,7 +5,8 @@ import qs.Commons as Commons
 // One screen's slice of the shared Pong court (see PongSim.qml). Maps the
 // simulation's millimetres to this panel's pixels and draws only what falls
 // on it: its own paddle, the ball while it is here, a faint score numeral,
-// and on the taller panel the time and date above the court.
+// and on the taller panel the time and date in the part the shorter panel
+// does not reach. The court fills the whole panel.
 Item {
   id: view
   clip: true
@@ -27,11 +28,14 @@ Item {
   readonly property real ppm: isLeft ? sim.pxL : (isRight ? sim.pxR : 4)
   readonly property real offsetMm: isLeft ? 0 : (isRight ? sim.rightOffset : 0)
   readonly property real screenHmm: isLeft ? sim.hL : (isRight ? sim.hR : 0)
-  readonly property real bandTop: onCourt ? (isLeft ? sim.courtInsetL : sim.courtInsetR) * ppm : 0
-  readonly property real bandH: onCourt ? sim.fieldH * ppm : 0
+  // This panel's top edge in court coordinates (mm down from the higher top).
+  readonly property real topMm: !onCourt ? 0 : (isLeft ? sim.court.topL : sim.court.topR)
+  // Height of this panel's area above the other panel's top edge, in px.
+  readonly property real extraTop: !onCourt ? 0
+    : Math.max(0, ((isLeft ? sim.court.topR : sim.court.topL) - topMm) * ppm)
 
   function px(xmm) { return (xmm - offsetMm) * ppm }
-  function py(ymm) { return bandTop + ymm * ppm }
+  function py(ymm) { return (ymm - topMm) * ppm }
 
   readonly property color ballColor: !sim ? ink
     : sim.lastHit < 0 ? leftColor
@@ -40,34 +44,25 @@ Item {
 
   visible: onCourt
 
-  // Court edge on the taller panel: one hairline where the court begins.
-  Rectangle {
-    visible: view.bandTop > 2
-    x: 0
-    y: view.bandTop
-    width: view.width
-    height: 1
-    color: Qt.rgba(view.ink.r, view.ink.g, view.ink.b, 0.09)
-  }
-
   // Own score, huge and barely there, centred in the court.
   Text {
     textFormat: Text.PlainText
     anchors.horizontalCenter: parent.horizontalCenter
-    y: view.bandTop + (view.bandH - height) / 2
+    y: (view.height - height) / 2
     text: !view.sim ? "" : String(view.isLeft ? view.sim.scoreL : view.sim.scoreR)
     color: view.ink
     opacity: 0.06
     font.family: view.sansFamily
     font.weight: Font.Thin
-    font.pixelSize: Math.max(40, view.bandH * 0.62)
+    font.pixelSize: Math.max(40, view.height * 0.5)
   }
 
-  // Time + date in the taller panel's upper area.
+  // Time + date in the taller panel's upper area (still court: the ball
+  // passes over it).
   Column {
-    visible: view.bandTop > 160
+    visible: view.extraTop > 160
     anchors.horizontalCenter: parent.horizontalCenter
-    y: (view.bandTop - height) / 2
+    y: (view.extraTop - height) / 2
     spacing: 8
     Text {
       textFormat: Text.PlainText

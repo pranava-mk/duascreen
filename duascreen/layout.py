@@ -16,7 +16,7 @@ GAP_RANGE = (0.0, 3000.0)
 SIZE_RANGE = (50.0, 3000.0)
 OFFSET_RANGE = (-2000.0, 2000.0)
 SPEED_RANGE = (0.25, 3.0)
-MIN_COURT_H_MM = 30.0
+MIN_OPENING_MM = 30.0  # narrowest passage the ball must fit through
 BASE_SPEED_MM_S = 230.0
 MM_PER_IN = 25.4
 DESIGNS = frozenset({"pong"})
@@ -64,6 +64,8 @@ def parse_length(text):
 def fmt_len(mm, unit="mm"):
     if unit == "in":
         return "%.2f in" % (mm / MM_PER_IN)
+    if unit == "cm":
+        return "%.1f cm" % (mm / 10.0)
     return "%.1f mm" % mm
 
 
@@ -89,14 +91,21 @@ class Display:
 
 @dataclass
 class Geometry:
-    court_bottom: float
-    court_top: float
-    court_h: float
+    """Court shape. Baseline coordinates: x from the left panel's left edge, y up.
+
+    Each panel is court over its full height. In the air gap the top and
+    bottom walls are straight ramps from the left panel's edges to the right
+    panel's edges, so a short panel opens out into a tall one.
+    """
+    field_bottom: float   # lowest bottom edge of the two panels
+    field_top: float      # highest top edge
     court_w: float
+    ramp_top: tuple       # ((x0, y0), (x1, y1)) top wall across the gap
+    ramp_bottom: tuple    # ((x0, y0), (x1, y1)) bottom wall across the gap
+    opening: float        # narrowest distance between the two ramps
     playable: bool
     crossing_s: float
     reason: str
-
 
 @dataclass
 class Layout:
@@ -184,19 +193,48 @@ class Layout:
         return geometry(self)
 
 
+def _point_seg(px, py, ax, ay, bx, by):
+    dx, dy = bx - ax, by - ay
+    ll = dx * dx + dy * dy
+    t = 0.0 if ll == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / ll))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def _cross(ox, oy, ax, ay, bx, by):
+    return (ax - ox) * (by - oy) - (ay - oy) * (bx - ox)
+
+
+def seg_distance(a, b):
+    """Shortest distance between segments a and b (0 if they touch or cross).
+
+    integrations/omarchy/PongWalls.js has the same function (segDistance).
+    """
+    (ax, ay), (bx, by) = a
+    (cx, cy), (dx, dy) = b
+    d1, d2 = _cross(cx, cy, dx, dy, ax, ay), _cross(cx, cy, dx, dy, bx, by)
+    d3, d4 = _cross(ax, ay, bx, by, cx, cy), _cross(ax, ay, bx, by, dx, dy)
+    if ((d1 > 0) != (d2 > 0)) and ((d3 > 0) != (d4 > 0)) and 0 not in (d1, d2, d3, d4):
+        return 0.0
+    return min(_point_seg(ax, ay, cx, cy, dx, dy), _point_seg(bx, by, cx, cy, dx, dy),
+               _point_seg(cx, cy, ax, ay, bx, by), _point_seg(dx, dy, ax, ay, bx, by))
+
+
 def geometry(layout):
-    """Shared court geometry (the QML screensaver mirrors this)."""
+    """Shared court geometry (integrations/omarchy/PongWalls.js mirrors this)."""
     crossing = layout.gap_mm / (BASE_SPEED_MM_S * layout.speed)
     if len(layout.order) < 2:
-        return Geometry(0.0, 0.0, 0.0, 0.0, False, crossing, "needs two monitors")
+        return Geometry(0.0, 0.0, 0.0, ((0, 0), (0, 0)), ((0, 0), (0, 0)), 0.0,
+                        False, crossing, "needs two monitors")
     left, right = (layout.displays[n] for n in layout.order)
-    bottom = max(left.offset_y_mm, right.offset_y_mm)
-    top = min(left.offset_y_mm + left.height_mm, right.offset_y_mm + right.height_mm)
-    court_h = top - bottom
-    width = left.width_mm + layout.gap_mm + right.width_mm
-    playable = court_h >= MIN_COURT_H_MM
-    reason = "" if playable else "court height %.1f mm < %g mm" % (max(court_h, 0.0), MIN_COURT_H_MM)
-    return Geometry(bottom, top, court_h, width, playable, crossing, reason)
+    x0, x1 = left.width_mm, left.width_mm + layout.gap_mm
+    ramp_top = ((x0, left.offset_y_mm + left.height_mm), (x1, right.offset_y_mm + right.height_mm))
+    ramp_bottom = ((x0, left.offset_y_mm), (x1, right.offset_y_mm))
+    opening = round(seg_distance(ramp_top, ramp_bottom), 2)
+    playable = opening >= MIN_OPENING_MM
+    reason = "" if playable else "opening between the panels %.1f mm < %g mm" % (opening, MIN_OPENING_MM)
+    return Geometry(min(left.offset_y_mm, right.offset_y_mm),
+                    max(left.offset_y_mm + left.height_mm, right.offset_y_mm + right.height_mm),
+                    x1 + right.width_mm, ramp_top, ramp_bottom, opening, playable, crossing, reason)
 
 
 # ---- defaults / matching ----
